@@ -17,6 +17,10 @@ import ParametresD from './destinataire/navigation/Parametre.jsx';
 import ProjetdeReponse from './destinataire/navigation/ProjetdeReponse.jsx';
 import SuivietApports from './destinataire/navigation/SuivietApports.jsx';
 import SignatureetCloture from './destinataire/navigation/SignatureetCloture.jsx';
+import Planification from './destinataire/navigation/Planification.jsx';
+import Notification from './destinataire/navigation/Notification.jsx';
+
+
 
 // Imports pour le rôle DIRECTION GÉNÉRALE
 import DashbordDG from './directionGenerale/Navigation/Dashbord.jsx';
@@ -97,6 +101,10 @@ const AppRoutes = () => {
       <Route path="/projet-reponse" element={withRole(['SERVICE'], LayoutService, ProjetdeReponse)} />
       <Route path="/signature-cloture" element={withRole(['SERVICE'], LayoutService, SignatureetCloture)} />
       <Route path="/recherche-multicritere" element={withRole(['SERVICE'], LayoutService, BoitedeReception)} />
+      {/* Notifications du SERVICE (même page que le DG) */}
+      <Route path="/notifications-service" element={withRole(['SERVICE'], LayoutService, Notification)} />
+      <Route path="/planification-service" element={withRole(['SERVICE'], LayoutService, Planification)} />
+      
       <Route path="/parametres-service" element={withRole(['SERVICE'], LayoutService, ParametresD)} />
       <Route path="/aide-service" element={withRole(['SERVICE'], LayoutService, AideSupport)} />
 

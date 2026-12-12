@@ -239,7 +239,9 @@ export async function deleteNotificationRequest(id) {
  * Récupère la liste des courriers destinés au service/destinataire.
  */
 export async function fetchCourriersDestinataire() {
-  const response = await authFetch("/api/courriers/destinataire/");
+  // Le backend filtre déjà selon l'utilisateur connecté
+  // (destinataire principal + courriers reçus en copie).
+  const response = await authFetch("/api/courriers-entrants/");
   if (!response.ok) {
     throw new Error("Impossible de charger la liste des courriers.");
   }
@@ -251,7 +253,7 @@ export async function fetchCourriersDestinataire() {
  * Met à jour le statut d'un courrier (ex: "Pris en charge").
  */
 export async function updateStatutCourrier(id, statut) {
-  const response = await authFetch(`/api/courriers/${id}/statut/`, {
+  const response = await authFetch(`/api/courriers-entrants/${id}/`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ statut }),
@@ -263,10 +265,25 @@ export async function updateStatutCourrier(id, statut) {
 }
 
 /**
+ * Signale au backend que le destinataire principal a ouvert un courrier entrant.
+ * À appeler dans la Boîte de réception (SERVICE / DG) à l'ouverture du détail.
+ * Sans effet si l'utilisateur n'est qu'ampliateur ou si le courrier est déjà lu.
+ */
+export async function marquerCourrierEntrantLu(id) {
+  const response = await authFetch(`/api/courriers-entrants/${id}/marquer-lu/`, {
+    method: "POST",
+  });
+  if (!response.ok) {
+    throw new Error("Impossible de marquer le courrier comme lu.");
+  }
+  return response.json();
+}
+
+/**
  * Récupère les statistiques dynamiques pour le tableau de bord du service/destinataire.
  */
 export async function fetchDashboardStatsDestinataire() {
-  const response = await authFetch("/api/dashboard/destinataire/stats/");
+  const response = await authFetch("/api/dashboard/stats-destinataire/");
   if (!response.ok) {
     throw new Error("Impossible de charger les statistiques du tableau de bord.");
   }

@@ -1,140 +1,116 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import { 
-  Bell, 
-  AlertTriangle, 
-  Clock, 
-  ShieldAlert, 
-  FileText, 
-  Trash2, 
-  CheckCheck, 
-  ChevronRight,
+// Emplacement : src/directionGenerale/Navigation/Notification.jsx
+// Page partagée par le DG et le SERVICE (même composant, deux routes).
+import React, { useState, useMemo } from 'react';
+import { useNavigate } from 'react-router-dom';
+import {
+  AlertTriangle,
+  Clock,
+  CheckCircle2,
+  Info,
+  CheckCheck,
+  Trash2,
+  Inbox,
   Loader2,
-  RefreshCw
+  RefreshCw,
+  Bell,
 } from 'lucide-react';
+import { useNotifications } from '../../context/NotificationContext.jsx';
 
-// Import direct correspondant exactement aux exports de votre apiClient.js
-// Remplacez 'deleteNotificationApi' par 'deleteNotificationRequest'
-import { 
-  fetchNotifications, 
-  markNotificationAsRead, 
-  markAllNotificationsAsRead, 
-  deleteNotificationRequest 
-} from '/src/pages/api/apiClient';
+const TYPES = {
+  WARNING: {
+    icon: AlertTriangle,
+    box: 'bg-amber-100 text-amber-700',
+    row: 'bg-amber-50/60 border-amber-200 border-l-4 border-l-amber-500',
+    label: 'À relancer',
+  },
+  DELAY: {
+    icon: Clock,
+    box: 'bg-rose-100 text-rose-700',
+    row: 'bg-rose-50/60 border-rose-200 border-l-4 border-l-rose-600',
+    label: 'Délai dépassé',
+  },
+  INFO: {
+    icon: Info,
+    box: 'bg-blue-100 text-blue-700',
+    row: 'bg-blue-50/60 border-blue-200 border-l-4 border-l-blue-600',
+    label: 'Information',
+  },
+  SUCCESS: {
+    icon: CheckCircle2,
+    box: 'bg-emerald-100 text-emerald-700',
+    row: 'bg-emerald-50/60 border-emerald-200 border-l-4 border-l-emerald-600',
+    label: 'Traité',
+  },
+};
 
-export default function NotificationDG() {
-  const [notifications, setNotifications] = useState([]);
-  const [filtreType, setFiltreType] = useState('Tous');
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
+export default function Notification() {
+  const navigate = useNavigate();
+  const {
+    notifications,
+    unreadCount,
+    loading,
+    refresh,
+    markAsRead,
+    markAllAsRead,
+    deleteNotification,
+  } = useNotifications();
 
-  // 1. CHARGEMENT INITIAL DES NOTIFICATIONS
-  const loadNotifications = useCallback(async () => {
-    try {
-      setLoading(true);
-      setError(null);
-      const data = await fetchNotifications(); 
-      setNotifications(data);
-    } catch (err) {
-      console.error("Erreur de chargement :", err);
-      setError(err.message || "Impossible de charger les notifications.");
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const [filtre, setFiltre] = useState('ALL');
 
-  useEffect(() => {
-    loadNotifications();
-  }, [loadNotifications]);
+  const liste = useMemo(
+    () =>
+      (notifications || []).filter((n) => {
+        if (filtre === 'ALL') return true;
+        if (filtre === 'UNREAD') return !n.is_read;
+        return n.type_notification === filtre;
+      }),
+    [notifications, filtre]
+  );
 
-  // 2. FILTRAGE LOCAL
-  const notificationsFiltrees = notifications.filter((item) => {
-    if (filtreType === 'Non_lus') return !item.lu;
-    if (filtreType === 'Urgents') return item.type === 'Urgent' || item.type === 'Confidentiel';
-    return true;
-  });
-
-  const nonLusCount = notifications.filter(n => !n.lu).length;
-
-  // 3. TOUT MARQUER COMME LU
-  const handleMarkAllAsRead = async () => {
-    const backup = [...notifications];
-    setNotifications(prev => prev.map(n => ({ ...n, lu: true })));
-
-    try {
-      await markAllNotificationsAsRead();
-    } catch (err) {
-      console.error("Erreur serveur :", err);
-      setNotifications(backup); // Restauration en cas d'échec
-    }
+  const ouvrir = (n) => {
+    if (!n.is_read) markAsRead(n.id);
+    if (n.lien) navigate(n.lien);
   };
 
-  // 4. BASCIULER ÉTAT LU / NON LU
-  const handleToggleRead = async (item) => {
-    // Si la notification est déjà lue, on ne ré-exécute pas le mark_read POST
-    if (item.lu) return;
-
-    const backup = [...notifications];
-    setNotifications(prev => prev.map(n => 
-      n.id === item.id ? { ...n, lu: true } : n
-    ));
-
-    try {
-      await markNotificationAsRead(item.id);
-    } catch (err) {
-      console.error("Erreur serveur :", err);
-      setNotifications(backup);
-    }
-  };
-
-  // 5. SUPPRIMER UNE NOTIFICATION
-  const handleDelete = async (id, e) => {
-    e.stopPropagation();
-    const backup = [...notifications];
-
-    setNotifications(prev => prev.filter(n => n.id !== id));
-
-    try {
-      await deleteNotificationRequest(id);
-    } catch (err) {
-      console.error("Erreur lors de la suppression :", err);
-      setNotifications(backup);
-    }
-  };
+  const filtres = [
+    ['ALL', 'Toutes'],
+    ['UNREAD', 'Non lues'],
+    ...Object.entries(TYPES).map(([k, v]) => [k, v.label]),
+  ];
 
   return (
-    <div className="w-full h-full bg-slate-50 border border-slate-200 rounded-2xl flex flex-col overflow-hidden font-sans">
-      
-      {/* EN-TÊTE */}
-      <div className="p-4 bg-white border-b border-slate-200 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+    <div className="w-full bg-slate-50 border border-slate-200 flex flex-col font-sans text-slate-800">
+      {/* En-tête */}
+      <div className="p-4 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
-          <div className="p-2 bg-amber-100 text-amber-800 rounded-xl relative">
-            <Bell size={20} />
-            {nonLusCount > 0 && (
-              <span className="absolute -top-1 -right-1 bg-red-600 text-white text-[10px] font-bold w-4 h-4 rounded-full flex items-center justify-center">
-                {nonLusCount}
+          <div className="w-10 h-10 bg-blue-600 text-white flex items-center justify-center relative">
+            <Bell size={18} />
+            {unreadCount > 0 && (
+              <span className="absolute -top-1.5 -right-1.5 bg-rose-600 text-white text-[10px] font-bold min-w-4 h-4 px-1 flex items-center justify-center">
+                {unreadCount}
               </span>
             )}
           </div>
           <div>
-            <h2 className="text-sm font-bold text-slate-900">Notifications & Alertes DG</h2>
-            <p className="text-xs text-slate-500">{nonLusCount} notification(s) non lue(s)</p>
+            <h2 className="text-sm font-bold text-slate-900">Notifications</h2>
+            <p className="text-xs text-slate-500">{unreadCount} non lue(s)</p>
           </div>
         </div>
 
-        {/* ACTIONS GLOBALES */}
         <div className="flex items-center gap-2">
           <button
-            onClick={loadNotifications}
-            className="p-1.5 text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-xl transition"
-            title="Rafraîchir"
+            type="button"
+            onClick={() => refresh()}
+            className="p-2 text-slate-500 hover:bg-slate-100 cursor-pointer"
+            title="Actualiser"
           >
-            <RefreshCw size={15} className={loading ? "animate-spin" : ""} />
+            <RefreshCw size={15} className={loading ? 'animate-spin' : ''} />
           </button>
-
-          {nonLusCount > 0 && (
+          {unreadCount > 0 && (
             <button
-              onClick={handleMarkAllAsRead}
-              className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl flex items-center gap-1.5 transition"
+              type="button"
+              onClick={markAllAsRead}
+              className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
             >
               <CheckCheck size={14} /> Tout marquer comme lu
             </button>
@@ -142,128 +118,89 @@ export default function NotificationDG() {
         </div>
       </div>
 
-      {/* FILTRES RAPIDES */}
-      <div className="px-4 py-2.5 bg-slate-100/80 border-b border-slate-200 flex gap-2 text-xs font-medium">
-        <button
-          onClick={() => setFiltreType('Tous')}
-          className={`px-3 py-1 rounded-lg transition ${
-            filtreType === 'Tous' ? 'bg-slate-900 text-white font-bold' : 'bg-white text-slate-600 hover:bg-slate-200'
-          }`}
-        >
-          Toutes ({notifications.length})
-        </button>
-        <button
-          onClick={() => setFiltreType('Non_lus')}
-          className={`px-3 py-1 rounded-lg transition ${
-            filtreType === 'Non_lus' ? 'bg-amber-500 text-slate-950 font-bold' : 'bg-white text-slate-600 hover:bg-slate-200'
-          }`}
-        >
-          Non lues ({nonLusCount})
-        </button>
-        <button
-          onClick={() => setFiltreType('Urgents')}
-          className={`px-3 py-1 rounded-lg transition ${
-            filtreType === 'Urgents' ? 'bg-red-600 text-white font-bold' : 'bg-white text-slate-600 hover:bg-slate-200'
-          }`}
-        >
-          Urgentes & Confidentielles
-        </button>
+      {/* Filtres */}
+      <div className="px-4 py-2.5 bg-slate-100 border-b border-slate-200 flex flex-wrap gap-2 text-xs font-semibold">
+        {filtres.map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            onClick={() => setFiltre(key)}
+            className={`px-3 py-1 cursor-pointer transition ${
+              filtre === key
+                ? 'bg-blue-600 text-white'
+                : 'bg-white text-slate-600 hover:bg-slate-200'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
       </div>
 
-      {/* LISTE DES NOTIFICATIONS */}
-      <div className="flex-1 overflow-y-auto bg-white divide-y divide-slate-100 p-2 space-y-1">
-        
-        {loading && (
-          <div className="p-12 flex flex-col items-center justify-center text-slate-400 gap-2">
-            <Loader2 size={24} className="animate-spin text-amber-500" />
-            <span className="text-xs">Chargement des notifications...</span>
+      {/* Liste */}
+      <div className="p-3 space-y-2">
+        {loading && liste.length === 0 && (
+          <div className="p-10 flex flex-col items-center text-slate-400 gap-2">
+            <Loader2 size={22} className="animate-spin text-blue-600" />
+            <span className="text-xs">Chargement…</span>
           </div>
         )}
 
-        {!loading && error && (
-          <div className="p-6 text-center text-xs text-red-500 bg-red-50 rounded-xl m-2 border border-red-100">
-            <p className="font-semibold mb-2">{error}</p>
-            <button 
-              onClick={loadNotifications}
-              className="px-3 py-1 bg-red-100 text-red-700 hover:bg-red-200 rounded-lg text-xs font-bold transition"
-            >
-              Réessayer
-            </button>
+        {!loading && liste.length === 0 && (
+          <div className="p-10 text-center text-slate-400 text-xs">
+            <Inbox className="w-8 h-8 mx-auto mb-2 text-slate-300" />
+            Aucune notification.
           </div>
         )}
 
-        {!loading && !error && notificationsFiltrees.length > 0 && (
-          notificationsFiltrees.map((item) => (
+        {liste.map((n) => {
+          const cfg = TYPES[n.type_notification] || TYPES.INFO;
+          const Icon = cfg.icon;
+          return (
             <div
-              key={item.id}
-              onClick={() => handleToggleRead(item)}
-              className={`p-3.5 rounded-xl cursor-pointer transition flex items-start justify-between gap-3 border ${
-                !item.lu 
-                  ? 'bg-amber-50/50 border-amber-200/80' 
-                  : 'bg-white border-transparent hover:bg-slate-50'
+              key={n.id}
+              onClick={() => ouvrir(n)}
+              className={`border p-3.5 flex items-start justify-between gap-3 cursor-pointer transition ${
+                n.is_read
+                  ? 'bg-white border-slate-200 border-l-4 border-l-slate-300 opacity-75'
+                  : cfg.row
               }`}
             >
-              <div className="mt-0.5">
-                {item.type === 'Urgent' && (
-                  <div className="p-2 bg-red-100 text-red-700 rounded-lg">
-                    <AlertTriangle size={16} />
-                  </div>
-                )}
-                {item.type === 'Confidentiel' && (
-                  <div className="p-2 bg-purple-100 text-purple-700 rounded-lg">
-                    <ShieldAlert size={16} />
-                  </div>
-                )}
-                {item.type === 'Validation' && (
-                  <div className="p-2 bg-blue-100 text-blue-700 rounded-lg">
-                    <FileText size={16} />
-                  </div>
-                )}
-                {item.type === 'Rappel' && (
-                  <div className="p-2 bg-slate-100 text-slate-700 rounded-lg">
-                    <Clock size={16} />
-                  </div>
-                )}
-              </div>
-
-              <div className="flex-1">
-                <div className="flex items-center gap-2 mb-0.5">
-                  <h4 className={`text-xs ${!item.lu ? 'font-bold text-slate-900' : 'font-medium text-slate-700'}`}>
-                    {item.titre || item.title}
-                  </h4>
-                  {(item.reference || item.ref) && (
-                    <span className="text-[10px] font-mono text-slate-400 font-semibold">
-                      {item.reference || item.ref}
-                    </span>
-                  )}
-                </div>
-                <p className="text-xs text-slate-600 leading-relaxed mb-1.5">{item.message}</p>
-                <span className="text-[10px] text-slate-400 font-medium">
-                  {item.date || item.created_at}
-                </span>
-              </div>
-
-              <div className="flex items-center gap-1.5 self-center">
-                <button
-                  onClick={(e) => handleDelete(item.id, e)}
-                  className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-slate-100 rounded-lg transition"
-                  title="Supprimer la notification"
+              <div className="flex items-start gap-3 min-w-0">
+                <div
+                  className={`p-2 shrink-0 ${
+                    n.is_read ? 'bg-slate-200 text-slate-500' : cfg.box
+                  }`}
                 >
-                  <Trash2 size={15} />
-                </button>
-                <ChevronRight size={16} className="text-slate-300" />
+                  <Icon size={16} />
+                </div>
+                <div className="min-w-0">
+                  <p
+                    className={`text-xs ${
+                      n.is_read ? 'font-medium text-slate-700' : 'font-bold text-slate-900'
+                    }`}
+                  >
+                    {n.titre}
+                  </p>
+                  <p className="text-xs text-slate-600 leading-relaxed mt-0.5">{n.message}</p>
+                  <span className="text-[11px] text-slate-400 font-medium">{n.time_ago}</span>
+                </div>
               </div>
+
+              <button
+                type="button"
+                title="Supprimer"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  deleteNotification(n.id);
+                }}
+                className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-slate-100 cursor-pointer shrink-0"
+              >
+                <Trash2 size={15} />
+              </button>
             </div>
-          ))
-        )}
-
-        {!loading && !error && notificationsFiltrees.length === 0 && (
-          <div className="p-8 text-center text-xs text-slate-400">
-            Aucune notification à afficher.
-          </div>
-        )}
+          );
+        })}
       </div>
-
     </div>
   );
 }

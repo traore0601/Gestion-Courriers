@@ -1,6 +1,7 @@
 from django.db.models import Q
 from rest_framework import viewsets, status, permissions
 from rest_framework.decorators import api_view, permission_classes, action
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.views import TokenObtainPairView
@@ -9,15 +10,41 @@ from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework.parsers import MultiPartParser, FormParser
 
 from .models import (
-    Societe, Personnel, CourrierSortant, CourrierEntrant,
-    Utilisateur, PieceJointe, Notification, DocumentFinal
+    Societe,
+    Personnel,
+    CourrierSortant,
+    CourrierEntrant,
+    CourrierInterne,
+    Utilisateur,
+    PieceJointe,
+    Notification,
+    DocumentFinal,
 )
 from .serializers import (
-    SocieteSerializer, PersonnelSerializer, UtilisateurSerializer,
-    CourrierSortantSerializer, CourrierEntrantSerializer,
-    PieceJointeSerializer, DocumentFinalSerializer, NotificationSerializer,
-    UtilisateurTokenObtainPairSerializer, get_photo_url
+    SocieteSerializer,
+    PersonnelSerializer,
+    UtilisateurSerializer,
+    CourrierSortantSerializer,
+    CourrierEntrantSerializer,
+    CourrierInterneSerializer,
+    PieceJointeSerializer,
+    DocumentFinalSerializer,
+    NotificationSerializer,
+    UtilisateurTokenObtainPairSerializer,
+    get_photo_url,
+    marquer_courrier_entrant_lu,
 )
+
+
+def _role(user):
+    """Rôle du profil de l'utilisateur (ou None)."""
+    if hasattr(user, 'profil') and user.profil:
+        return user.profil.role
+    return None
+
+
+def _est_secretariat_ou_admin(user):
+    return bool(user.is_superuser or _role(user) in ("ADMIN", "SECRETAIRE"))
 
 
 @api_view(['GET'])
@@ -27,6 +54,13 @@ def test_connection(request):
 
 
 class CourrierEntrantViewSet(viewsets.ModelViewSet):
+    """
+    GET    /api/courriers-entrants/                 -> liste (secrétariat : tout ; service : ses courriers + copies)
+    POST   /api/courriers-entrants/                 -> enregistrer un courrier
+    PATCH  /api/courriers-entrants/{id}/            -> modifier / transmettre
+    DELETE /api/courriers-entrants/{id}/            -> supprimer (secrétariat / admin uniquement)
+    POST   /api/courriers-entrants/{id}/marquer-lu/ -> lecture par le destinataire principal
+    """
     permission_classes = [permissions.IsAuthenticated]
     serializer_class = CourrierEntrantSerializer
 
@@ -37,7 +71,7 @@ class CourrierEntrantViewSet(viewsets.ModelViewSet):
             'societe', 'personnel'
         ).prefetch_related('ampliateurs', 'pieces_jointes')
 
-        if user.is_superuser or (hasattr(user, 'profil') and user.profil and user.profil.role in ["ADMIN", "SECRETAIRE"]):
+        if _est_secretariat_ou_admin(user):
             return queryset.order_by('-date_creation')
 
         if hasattr(user, 'personnel') and user.personnel:
@@ -48,30 +82,65 @@ class CourrierEntrantViewSet(viewsets.ModelViewSet):
         return CourrierEntrant.objects.none()
 
     def perform_create(self, serializer):
-        # 1. Enregistrement du courrier entrant
-        courrier = serializer.save()
+        # Les notifications (destinataire principal, ampliateurs, secrétaire)
+        # sont déjà envoyées par CourrierEntrantSerializer au moment de la
+        # transmission. Les recréer ici provoquait des doublons et notifiait
+        # les ampliateurs avant même que le courrier soit transmis.
+        serializer.save()
 
-        # 2. Notification pour le destinataire principal
-        if courrier.personnel:
-            # Recherche de l'utilisateur rattaché au membre du personnel
-            user_destinataire = Utilisateur.objects.filter(personnel=courrier.personnel).first()
-            if user_destinataire:
-                Notification.objects.create(
-                    destinataire=user_destinataire,
-                    titre="Nouveau courrier entrant",
-                    message=f"Vous avez reçu le courrier n°{courrier.id} : {courrier.objet or 'Sans objet'}.",
+    def perform_destroy(self, instance):
+        # Seuls le secrétariat et l'administrateur peuvent supprimer un courrier.
+        # Un destinataire (et a fortiori un ampliateur) ne peut pas.
+        if not _est_secretariat_ou_admin(self.request.user):
+            raise PermissionDenied("Vous n'êtes pas autorisé à supprimer ce courrier.")
+        instance.delete()
+
+    @action(detail=True, methods=['post'], url_path='marquer-lu')
+    def marquer_lu(self, request, pk=None):
+        """
+        Appelé par la Boîte de réception quand le destinataire ouvre le courrier.
+
+        - Destinataire PRINCIPAL : le courrier passe à « lu » (est_lu + date_lecture),
+          la secrétaire est notifiée et ne peut plus le modifier.
+        - Ampliateur / secrétaire : aucun effet (réponse 200, données inchangées).
+        """
+        courrier = self.get_object()  # vérifie que l'utilisateur a accès au courrier
+        courrier, a_ete_marque, raison = marquer_courrier_entrant_lu(courrier.pk, request.user)
+
+        data = self.get_serializer(courrier).data
+        data['marque_maintenant'] = a_ete_marque
+        data['raison'] = raison
+        return Response(data, status=status.HTTP_200_OK)
+
+
+class CourrierInterneViewSet(viewsets.ModelViewSet):
+    serializer_class = CourrierInterneSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        user = self.request.user
+        queryset = CourrierInterne.objects.select_related(
+            'societe', 'personnel'
+        ).prefetch_related('pieces_jointes')
+
+        if user.is_superuser or _role(user) in ["ADMIN", "SECRETAIRE", "DG"]:
+            return queryset.order_by('-date_creation')
+
+        if hasattr(user, 'personnel') and user.personnel:
+            conditions = Q(personnel=user.personnel)
+            if user.personnel.structure and user.personnel.structure.nom_structure:
+                nom_struct = user.personnel.structure.nom_structure
+                conditions |= Q(expediteur_service__icontains=nom_struct) | Q(
+                    destinataire_service__icontains=nom_struct
                 )
+            return queryset.filter(conditions).distinct().order_by('-date_creation')
 
-        # 3. Notifications pour les ampliateurs
-        for ampliateur in courrier.ampliateurs.all():
-            if hasattr(ampliateur, 'personnel') and ampliateur.personnel:
-                user_amp = Utilisateur.objects.filter(personnel=ampliateur.personnel).first()
-                if user_amp:
-                    Notification.objects.create(
-                        destinataire=user_amp,
-                        titre="Courrier en ampliation",
-                        message=f"Vous êtes ampliateur sur le courrier n°{courrier.id} : {courrier.objet or 'Sans objet'}.",
-                    )
+        return CourrierInterne.objects.none()
+
+    def perform_create(self, serializer):
+        # La notification est déjà envoyée par CourrierInterneSerializer.create()
+        # (évite les doublons).
+        serializer.save()
 
 
 class CourrierSortantViewSet(viewsets.ModelViewSet):
@@ -80,18 +149,9 @@ class CourrierSortantViewSet(viewsets.ModelViewSet):
     permission_classes = [permissions.IsAuthenticated]
 
     def perform_create(self, serializer):
-        # 1. Enregistrement du courrier sortant
-        courrier = serializer.save()
-
-        # 2. Notification au destinataire si c'un membre du personnel interne
-        if courrier.personnel:
-            user_destinataire = Utilisateur.objects.filter(personnel=courrier.personnel).first()
-            if user_destinataire:
-                Notification.objects.create(
-                    destinataire=user_destinataire,
-                    titre="Nouveau courrier sortant",
-                    message=f"Un courrier sortant vous a été attribué (n°{courrier.id}) : {courrier.objet or 'Sans objet'}.",
-                )
+        # La notification est déjà envoyée par CourrierSortantSerializer.create()
+        # (évite les doublons).
+        serializer.save()
 
 
 class PieceJointeViewSet(viewsets.ModelViewSet):
@@ -125,7 +185,7 @@ class IsAdminOrDG(permissions.BasePermission):
             return False
         if user.is_superuser:
             return True
-        return bool(hasattr(user, 'profil') and user.profil and user.profil.role in ("ADMIN", "DG"))
+        return _role(user) in ("ADMIN", "DG")
 
 
 class UtilisateurViewSet(viewsets.ModelViewSet):
@@ -175,7 +235,7 @@ class MeView(APIView):
             "last_name": user.last_name,
             "is_superuser": user.is_superuser,
             "is_staff": user.is_staff,
-            "role": user.profil.role if hasattr(user, 'profil') and user.profil else None,
+            "role": _role(user),
             "role_display": user.profil.get_role_display() if hasattr(user, 'profil') and user.profil else None,
             "nom_complet": (
                 user.personnel.nom_prenom
@@ -234,20 +294,25 @@ class DashboardViewSet(viewsets.ViewSet):
     def stats_destinataire(self, request):
         user = request.user
 
-        if user.is_superuser or (hasattr(user, 'profil') and user.profil and user.profil.role in ["ADMIN", "SECRETAIRE"]):
+        if _est_secretariat_ou_admin(user):
             courriers = CourrierEntrant.objects.all()
+            # Secrétariat : courriers transmis que le destinataire principal n'a pas encore ouverts
+            non_lus = courriers.filter(est_transmis=True, est_lu=False).count()
         elif hasattr(user, 'personnel') and user.personnel:
             courriers = CourrierEntrant.objects.filter(
                 Q(personnel=user.personnel) | Q(ampliateurs__personnel=user.personnel)
             ).distinct()
+            # Service : seuls les courriers dont il est destinataire principal comptent
+            non_lus = courriers.filter(personnel=user.personnel, est_lu=False).count()
         else:
             courriers = CourrierEntrant.objects.none()
+            non_lus = 0
 
         stats = {
             "total_recus": courriers.count(),
-            "non_lus": courriers.filter(is_read=False).count() if hasattr(CourrierEntrant, 'is_read') else 0,
-            "traites": courriers.filter(statut="TRAITE").count() if hasattr(CourrierEntrant, 'statut') else 0,
-            "en_attente": courriers.filter(statut="EN_ATTENTE").count() if hasattr(CourrierEntrant, 'statut') else 0,
+            "non_lus": non_lus,
+            "traites": courriers.filter(statut=CourrierEntrant.Statut.TRAITE).count(),
+            "en_attente": courriers.filter(statut=CourrierEntrant.Statut.EN_ATTENTE).count(),
         }
 
         return Response(stats, status=status.HTTP_200_OK)

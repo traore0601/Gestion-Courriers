@@ -1,9 +1,13 @@
-// AdminLayout.jsx
-import Layout from './Layout.jsx';
-import TopBarService from './TopbarService.jsx';
-import SidebarService from './SidebarService.jsx';
+import Layout from "./Layout.jsx";
+import TopBar from "./Topbar.jsx";
+import Sidebar from "./Sidebar.jsx";
 
 function LayoutService({ children }) {
-  return <Layout TopBarComponent={TopBarService} SideBarComponent={SidebarService}>{children}</Layout>;
+  return (
+    <Layout TopBarComponent={TopBar} SideBarComponent={Sidebar}>
+      {children}
+    </Layout>
+  );
 }
+
 export default LayoutService;

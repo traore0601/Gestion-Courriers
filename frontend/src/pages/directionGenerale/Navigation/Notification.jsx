@@ -14,7 +14,7 @@ import {
 // Importez votre client d'API personnalisé (ex: apiClient.js)
 import { fetchNotifications, markNotificationAsRead, markAllNotificationsAsRead, deleteNotificationApi } from '../../api/apiClient';
 
-export default function NotificationDG() {
+export default function Notification() {
   const [notifications, setNotifications] = useState([]);
   const [filtreType, setFiltreType] = useState('Tous');
   const [loading, setLoading] = useState(true);

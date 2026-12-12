@@ -1,75 +1,259 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { 
-  Search, RefreshCw, Plus, FileText, Paperclip, Eye, 
-  Trash2, Calendar, Filter, X, AlertCircle, Clock, 
-  MoreVertical, Mail, Phone
+import {
+  Search,
+  RefreshCw,
+  Plus,
+  FileText,
+  Paperclip,
+  Eye,
+  Calendar,
+  X,
+  AlertCircle,
+  Clock,
+  ChevronDown,
+  ChevronRight,
+  Bell,
+  Inbox,
+  Pencil,
+  Send,
+  MoreVertical,
+  Trash2,
+  CheckCheck,
 } from 'lucide-react';
 
 import { authFetch } from '../api/apiClient.js';
 
+// Intervalle de rafraîchissement automatique de la liste (ms).
+// Permet de griser « Modifier » dès que le destinataire lit le courrier,
+// sans que la secrétaire ait à cliquer sur « Actualiser ».
+const AUTO_REFRESH_MS = 30000;
+
 const ORDRE_PERIODES = [
   "Aujourd'hui",
-  "Hier",
-  "Avant-hier",
-  "Ce mois-ci",
-  "Mois dernier",
-  "Plus ancien"
+  'Hier',
+  'Avant-hier',
+  'Ce mois-ci',
+  'Mois dernier',
+  'Plus ancien',
 ];
 
+const getStatutInfo = (courrier) => {
+  const raw = String(
+    courrier?.statut_transmission || courrier?.statut || courrier?.etat || ''
+  )
+    .toLowerCase()
+    .trim();
+
+  if (raw.includes('retard')) {
+    return {
+      label: 'En Retard',
+      badgeClass: 'bg-rose-50 text-rose-800 border-rose-200',
+    };
+  }
+
+  if (
+    courrier?.est_transmis === true ||
+    raw.includes('transmi') ||
+    raw.includes('envoy') ||
+    raw.includes('imput') ||
+    raw.includes('reception') ||
+    raw.includes('réception') ||
+    raw.includes('cours') ||
+    raw.includes('trait') ||
+    raw.includes('clotur') ||
+    raw.includes('clôtur')
+  ) {
+    return {
+      label: 'Transmis',
+      badgeClass: 'bg-amber-50 text-amber-800 border-amber-200',
+    };
+  }
+
+  return {
+    label: 'Enregistré',
+    badgeClass: 'bg-blue-50 text-blue-800 border-blue-200',
+  };
+};
+
+/**
+ * Le destinataire principal a-t-il déjà ouvert (lu) le courrier ?
+ * Source de vérité : le champ `deja_lu` calculé par le backend
+ * (est_lu / date_lecture / réaffectation / statut avancé).
+ */
+const isCourrierDejaLu = (courrier) => {
+  if (!courrier) return false;
+
+  if (typeof courrier.deja_lu === 'boolean') {
+    return courrier.deja_lu;
+  }
+
+  // Repli si l'API ne renvoie pas `deja_lu`
+  if (courrier.est_lu === true || courrier.est_reaffecte === true) return true;
+  if (courrier.date_lecture) return true;
+
+  const statutRaw = String(courrier.statut || '').toLowerCase().trim();
+  return ['en_cours', 'traite', 'archive'].includes(statutRaw);
+};
+
+/**
+ * Règle « Modifier » :
+ *  - Enregistré                       → modifiable
+ *  - Transmis, pas encore lu          → modifiable
+ *  - Transmis et déjà lu par le dest. → NON modifiable (grisé)
+ */
+const isModificationAutorisee = (courrier) => {
+  const statutLabel = getStatutInfo(courrier).label;
+  if (statutLabel === 'Enregistré') return true;
+  return !isCourrierDejaLu(courrier);
+};
+
+const formatDateHeure = (value) => {
+  if (!value) return '';
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleString('fr-FR', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+};
+
+const getActionsDisponibles = (courrier) => {
+  const isAlreadyTransmitted = getStatutInfo(courrier).label === 'Transmis';
+  const canModify = isModificationAutorisee(courrier);
+
+  return [
+    {
+      id: 'voir',
+      label: 'Voir détails',
+      Icon: Eye,
+      disabled: false,
+      disabledReason: '',
+      itemClass: 'text-slate-700 hover:bg-slate-100 cursor-pointer',
+    },
+    {
+      id: 'modifier',
+      label: 'Modifier',
+      Icon: Pencil,
+      disabled: !canModify,
+      disabledReason: !canModify
+        ? 'Modification impossible : le destinataire a déjà lu ce courrier'
+        : '',
+      itemClass: !canModify
+        ? 'text-slate-400 bg-slate-50/70 opacity-50 cursor-not-allowed'
+        : 'text-slate-700 hover:bg-slate-100 cursor-pointer',
+    },
+    {
+      id: 'transmettre',
+      label: 'Transmettre',
+      Icon: Send,
+      disabled: isAlreadyTransmitted,
+      disabledReason: isAlreadyTransmitted
+        ? 'Ce courrier a déjà été transmis'
+        : '',
+      itemClass: isAlreadyTransmitted
+        ? 'text-slate-400 bg-slate-50/70 opacity-50 cursor-not-allowed'
+        : 'text-blue-700 hover:bg-blue-50 font-semibold cursor-pointer',
+    },
+    {
+      id: 'rappeler',
+      label: 'Rappeler',
+      Icon: Bell,
+      disabled: false,
+      disabledReason: '',
+      itemClass: 'text-amber-800 hover:bg-amber-50 font-semibold cursor-pointer',
+    },
+    {
+      id: 'supprimer',
+      label: 'Supprimer',
+      Icon: Trash2,
+      disabled: false,
+      disabledReason: '',
+      itemClass: 'text-rose-700 hover:bg-rose-50 font-semibold cursor-pointer',
+    },
+  ];
+};
+
+const getServiceDestinataireLabel = (courrier) => {
+  return (
+    courrier?.personnel?.structure?.nom_structure ||
+    courrier?.personnel_detail?.structure?.nom_structure ||
+    courrier?.personnel_detail?.nom_prenom ||
+    courrier?.personnel?.nom_prenom ||
+    courrier?.service_destinataire ||
+    courrier?.structure_destinataire ||
+    courrier?.destinataire_service ||
+    courrier?.destinataire_nom ||
+    courrier?.destinataire ||
+    '-'
+  );
+};
+
+const getDateArriveeAffichage = (dateString) => {
+  if (!dateString) return '-';
+  if (typeof dateString === 'string') {
+    if (dateString.includes('T')) return dateString.split('T')[0];
+    if (/^\d{4}-\d{2}-\d{2}/.test(dateString)) return dateString.slice(0, 10);
+  }
+  const d = new Date(dateString);
+  if (Number.isNaN(d.getTime())) return String(dateString);
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+};
+
 const getCategorieTemporelle = (dateString) => {
-  if (!dateString) return "Plus ancien";
+  if (!dateString) return 'Plus ancien';
 
   const dateEnregistrement = new Date(dateString);
-  if (isNaN(dateEnregistrement.getTime())) return "Plus ancien";
+  if (Number.isNaN(dateEnregistrement.getTime())) return 'Plus ancien';
 
   const maintenant = new Date();
-  const aujourdhui = new Date(maintenant.getFullYear(), maintenant.getMonth(), maintenant.getDate());
-  const cible = new Date(dateEnregistrement.getFullYear(), dateEnregistrement.getMonth(), dateEnregistrement.getDate());
+  const aujourdhui = new Date(
+    maintenant.getFullYear(),
+    maintenant.getMonth(),
+    maintenant.getDate()
+  );
+  const cible = new Date(
+    dateEnregistrement.getFullYear(),
+    dateEnregistrement.getMonth(),
+    dateEnregistrement.getDate()
+  );
 
   const diffMs = aujourdhui - cible;
   const diffJours = Math.floor(diffMs / (1000 * 60 * 60 * 24));
 
   if (diffJours === 0) return "Aujourd'hui";
-  if (diffJours === 1) return "Hier";
-  if (diffJours === 2) return "Avant-hier";
+  if (diffJours === 1) return 'Hier';
+  if (diffJours === 2) return 'Avant-hier';
 
-  if (dateEnregistrement.getMonth() === maintenant.getMonth() && dateEnregistrement.getFullYear() === maintenant.getFullYear()) {
-    return "Ce mois-ci";
+  if (
+    dateEnregistrement.getMonth() === maintenant.getMonth() &&
+    dateEnregistrement.getFullYear() === maintenant.getFullYear()
+  ) {
+    return 'Ce mois-ci';
   }
 
   const moisDernier = new Date(maintenant.getFullYear(), maintenant.getMonth() - 1, 1);
-  if (dateEnregistrement.getMonth() === moisDernier.getMonth() && dateEnregistrement.getFullYear() === moisDernier.getFullYear()) {
-    return "Mois dernier";
+  if (
+    dateEnregistrement.getMonth() === moisDernier.getMonth() &&
+    dateEnregistrement.getFullYear() === moisDernier.getFullYear()
+  ) {
+    return 'Mois dernier';
   }
 
-  return "Plus ancien";
+  return 'Plus ancien';
 };
 
-// Fonction pour formater en chiffres : JJ/MM/AAAA
-const formatNumDate = (dateString) => {
-  if (!dateString) return '--/--/----';
-  const d = new Date(dateString);
-  if (isNaN(d.getTime())) return '--/--/----';
-  const jour = String(d.getDate()).padStart(2, '0');
-  const mois = String(d.getMonth() + 1).padStart(2, '0');
-  const annee = d.getFullYear();
-  return `${jour}/${mois}/${annee}`;
-};
-
-// Fonction utilitaire pour générer des couleurs par expéditeur
-const getAvatarBg = (name) => {
-  const colors = [
-    'bg-orange-500', 'bg-blue-600', 'bg-purple-600', 
-    'bg-teal-600', 'bg-pink-500', 'bg-emerald-500'
-  ];
-  if (!name) return colors[0];
-  let hash = 0;
-  for (let i = 0; i < name.length; i++) hash = name.charCodeAt(i) + ((hash << 5) - hash);
-  return colors[Math.abs(hash) % colors.length];
-};
-
-function ListeCourriersEntrants() {
+function ListeCourriersEntrants({
+  onEditCourrier,
+  onTransmitCourrier,
+  onRemindCourrier,
+}) {
   const navigate = useNavigate();
 
   const [courriers, setCourriers] = useState([]);
@@ -83,115 +267,277 @@ function ListeCourriersEntrants() {
 
   const [selectedCourrier, setSelectedCourrier] = useState(null);
   const [deletingId, setDeletingId] = useState(null);
-  const [selectedRows, setSelectedRows] = useState([]);
-  const [activeMenuId, setActiveMenuId] = useState(null);
+  const [collapsedSections, setCollapsedSections] = useState({});
+  const [openMenuId, setOpenMenuId] = useState(null);
+  const [actionFeedback, setActionFeedback] = useState(null);
 
-  const fetchCourriers = async () => {
-    setLoading(true);
-    setError(null);
+  const isFetchingRef = useRef(false);
+
+  /**
+   * Charge la liste. En mode `silent`, pas de loader plein écran :
+   * utilisé par le rafraîchissement automatique en arrière-plan.
+   */
+  const fetchCourriers = useCallback(async ({ silent = false } = {}) => {
+    if (isFetchingRef.current) return;
+    isFetchingRef.current = true;
+
+    if (!silent) {
+      setLoading(true);
+      setError(null);
+    }
     try {
       const response = await authFetch('http://127.0.0.1:8000/api/courriers-entrants/');
-      if (!response.ok) throw new Error('Impossible de charger les courriers entrants');
+      if (!response.ok) {
+        throw new Error('Impossible de charger les courriers entrants');
+      }
       const data = await response.json();
-      
-      const listData = Array.isArray(data) 
-        ? data 
-        : (data?.results && Array.isArray(data.results) ? data.results : []);
+      const listData = Array.isArray(data)
+        ? data
+        : Array.isArray(data?.results)
+          ? data.results
+          : [];
 
       setCourriers(listData);
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
-  };
+      setError(null);
 
-  useEffect(() => {
-    fetchCourriers();
+      // Garde la fenêtre « Voir détails » synchronisée avec les nouvelles données
+      setSelectedCourrier((prev) =>
+        prev ? listData.find((c) => c.id === prev.id) || prev : prev
+      );
+    } catch (err) {
+      if (!silent) setError(err.message);
+    } finally {
+      if (!silent) setLoading(false);
+      isFetchingRef.current = false;
+    }
   }, []);
 
+  // Chargement initial + rafraîchissement automatique
+  useEffect(() => {
+    fetchCourriers();
+
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        fetchCourriers({ silent: true });
+      }
+    }, AUTO_REFRESH_MS);
+
+    // Rafraîchit aussi dès que la secrétaire revient sur l'onglet
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        fetchCourriers({ silent: true });
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('focus', handleVisibility);
+
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('focus', handleVisibility);
+    };
+  }, [fetchCourriers]);
+
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setSelectedCourrier(null);
+        setOpenMenuId(null);
+      }
+    };
+    const handleClickOutside = () => {
+      setOpenMenuId(null);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('click', handleClickOutside);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('click', handleClickOutside);
+    };
+  }, []);
+
+  const toggleSection = (periode) => {
+    setCollapsedSections((prev) => ({
+      ...prev,
+      [periode]: !prev[periode],
+    }));
+  };
+
   const handleDelete = async (id) => {
-    if (!window.confirm("Êtes-vous sûr de vouloir supprimer ce courrier entrant ?")) {
+    if (!window.confirm('Êtes-vous sûr de vouloir supprimer ce courrier entrant ?')) {
       return;
     }
 
     setDeletingId(id);
     try {
-      const response = await authFetch(`http://127.0.0.1:8000/api/courriers-entrants/${id}/`, {
-        method: 'DELETE',
-      });
+      const response = await authFetch(
+        `http://127.0.0.1:8000/api/courriers-entrants/${id}/`,
+        {
+          method: 'DELETE',
+        }
+      );
 
       if (response.ok) {
         setCourriers((prev) => prev.filter((c) => c.id !== id));
         if (selectedCourrier?.id === id) setSelectedCourrier(null);
+        setActionFeedback('Courrier entrant supprimé.');
       } else {
-        alert("Erreur lors de la suppression du courrier.");
+        alert('Erreur lors de la suppression du courrier entrant.');
       }
     } catch (err) {
-      console.error("Erreur de suppression :", err);
-      alert("Impossible de joindre le serveur.");
+      console.error('Erreur de suppression :', err);
+      alert('Impossible de joindre le serveur.');
     } finally {
       setDeletingId(null);
-      setActiveMenuId(null);
     }
   };
 
-  const toggleSelectRow = (id) => {
-    setSelectedRows((prev) => 
-      prev.includes(id) ? prev.filter((rowId) => rowId !== id) : [...prev, id]
-    );
+  /**
+   * Avant d'ouvrir le formulaire de modification, on revérifie l'état
+   * côté serveur : le destinataire a pu lire le courrier entre deux
+   * rafraîchissements de la liste.
+   */
+  const verifierModificationServeur = async (courrier) => {
+    try {
+      const response = await authFetch(
+        `http://127.0.0.1:8000/api/courriers-entrants/${courrier.id}/`
+      );
+      if (!response.ok) return courrier;
+      const frais = await response.json();
+      setCourriers((prev) => prev.map((c) => (c.id === frais.id ? frais : c)));
+      return frais;
+    } catch {
+      return courrier;
+    }
   };
 
-  const toggleSelectAll = (sectionItems) => {
-    const itemIds = sectionItems.map((item) => item.id);
-    const allSelected = itemIds.every((id) => selectedRows.includes(id));
-    
-    if (allSelected) {
-      setSelectedRows((prev) => prev.filter((id) => !itemIds.includes(id)));
-    } else {
-      setSelectedRows((prev) => Array.from(new Set([...prev, ...itemIds])));
+  const handleActionSelect = async (actionId, courrier) => {
+    const isAlreadyTransmitted = getStatutInfo(courrier).label === 'Transmis';
+    const canModify = isModificationAutorisee(courrier);
+
+    if (
+      (actionId === 'transmettre' && isAlreadyTransmitted) ||
+      (actionId === 'modifier' && !canModify)
+    ) {
+      return;
+    }
+
+    setOpenMenuId(null);
+
+    if (actionId === 'modifier') {
+      const frais = await verifierModificationServeur(courrier);
+      if (!isModificationAutorisee(frais)) {
+        setActionFeedback(
+          `Le courrier ${frais.reference || frais.numero_ordre} vient d'être lu par son destinataire : il ne peut plus être modifié.`
+        );
+        return;
+      }
+      courrier = frais;
+    }
+
+    if (actionId === 'voir') {
+      setSelectedCourrier(courrier);
+      return;
+    }
+
+    if (actionId === 'modifier') {
+      if (typeof onEditCourrier === 'function') {
+        onEditCourrier(courrier);
+      } else {
+        navigate('nouveau', {
+          state: { courrier, initialView: 'saisie', mode: 'edit' },
+        });
+      }
+      return;
+    }
+
+    if (actionId === 'transmettre') {
+      if (typeof onTransmitCourrier === 'function') {
+        onTransmitCourrier(courrier);
+      } else {
+        navigate('nouveau', {
+          state: { courrier, initialView: 'transmission' },
+        });
+      }
+      return;
+    }
+
+    if (actionId === 'rappeler') {
+      if (typeof onRemindCourrier === 'function') {
+        onRemindCourrier(courrier);
+      } else {
+        const serviceLabel = getServiceDestinataireLabel(courrier);
+        setActionFeedback(
+          `Rappel envoyé à ${serviceLabel} pour le courrier ${courrier.reference || courrier.id}.`
+        );
+      }
+      return;
+    }
+
+    if (actionId === 'supprimer') {
+      await handleDelete(courrier.id);
     }
   };
 
   const safeCourriers = Array.isArray(courriers) ? courriers : [];
 
-  const courriersFiltres = safeCourriers.filter((c) => {
-    if (!c) return false;
-
-    const term = searchTerm.toLowerCase();
-    const matchText = 
-      (c.numero_ordre && String(c.numero_ordre).toLowerCase().includes(term)) ||
-      (c.reference && String(c.reference).toLowerCase().includes(term)) ||
-      (c.objet && String(c.objet).toLowerCase().includes(term)) ||
-      (c.nom_expediteur && String(c.nom_expediteur).toLowerCase().includes(term));
-
-    const dateAjout = c.date_creation ? new Date(c.date_creation) : null;
-    
+  const courriersTries = useMemo(() => {
+    const term = searchTerm.trim().toLowerCase();
     const dateFinMax = dateFin ? new Date(`${dateFin}T23:59:59`) : null;
     const dateDebutMin = dateDebut ? new Date(`${dateDebut}T00:00:00`) : null;
 
-    const matchDateDebut = dateDebutMin ? (dateAjout && dateAjout >= dateDebutMin) : true;
-    const matchDateFin = dateFinMax ? (dateAjout && dateAjout <= dateFinMax) : true;
+    return safeCourriers
+      .filter((c) => {
+        if (!c) return false;
 
-    let matchStatut = true;
-    if (filtreStatut === 'urgent') matchStatut = Boolean(c.droit_de_reponse);
-    if (filtreStatut === 'confidentiel') matchStatut = Boolean(c.confidentialite);
+        const serviceDestLabel = getServiceDestinataireLabel(c);
+        const statutLabel = getStatutInfo(c).label;
 
-    return matchText && matchDateDebut && matchDateFin && matchStatut;
-  });
+        const matchText =
+          !term ||
+          (c.reference && String(c.reference).toLowerCase().includes(term)) ||
+          (c.objet && String(c.objet).toLowerCase().includes(term)) ||
+          (c.nom_expediteur && String(c.nom_expediteur).toLowerCase().includes(term)) ||
+          (c.structure_expediteur &&
+            String(c.structure_expediteur).toLowerCase().includes(term)) ||
+          serviceDestLabel.toLowerCase().includes(term) ||
+          statutLabel.toLowerCase().includes(term);
 
-  const courriersTries = [...courriersFiltres].sort((a, b) => {
-    const timeA = a?.date_creation ? new Date(a.date_creation).getTime() : 0;
-    const timeB = b?.date_creation ? new Date(b.date_creation).getTime() : 0;
-    return timeB - timeA;
-  });
+        const dateRef = c.date_reception || c.date || c.date_creation;
+        const dateObj = dateRef ? new Date(dateRef) : null;
+        const matchDateDebut = dateDebutMin
+          ? Boolean(dateObj && dateObj >= dateDebutMin)
+          : true;
+        const matchDateFin = dateFinMax
+          ? Boolean(dateObj && dateObj <= dateFinMax)
+          : true;
 
-  const courriersGroupes = courriersTries.reduce((acc, c) => {
-    const categorie = getCategorieTemporelle(c?.date_creation);
-    if (!acc[categorie]) acc[categorie] = [];
-    acc[categorie].push(c);
-    return acc;
-  }, {});
+        const matchStatut = filtreStatut === 'tous' || statutLabel === filtreStatut;
+
+        return matchText && matchDateDebut && matchDateFin && matchStatut;
+      })
+      .sort((a, b) => {
+        const refA = a?.date_reception || a?.date_creation || a?.date;
+        const refB = b?.date_reception || b?.date_creation || b?.date;
+        const timeA = refA ? new Date(refA).getTime() : 0;
+        const timeB = refB ? new Date(refB).getTime() : 0;
+        return timeB - timeA;
+      });
+  }, [safeCourriers, searchTerm, dateDebut, dateFin, filtreStatut]);
+
+  const courriersGroupes = useMemo(() => {
+    return courriersTries.reduce((acc, c) => {
+      const dateGroup = c?.date_reception || c?.date_creation || c?.date;
+      const categorie = getCategorieTemporelle(dateGroup);
+      if (!acc[categorie]) acc[categorie] = [];
+      acc[categorie].push(c);
+      return acc;
+    }, {});
+  }, [courriersTries]);
+
+  const hasActiveFilters = Boolean(
+    searchTerm.trim() || dateDebut || dateFin || filtreStatut !== 'tous'
+  );
 
   const resetFilters = () => {
     setSearchTerm('');
@@ -200,139 +546,154 @@ function ListeCourriersEntrants() {
     setFiltreStatut('tous');
   };
 
-  const renderStatusBadge = (courrier) => {
-    if (courrier.droit_de_reponse) {
-      return (
-        <span className="inline-block px-3 py-1 rounded-full text-xs font-semibold border border-purple-300 text-purple-600 bg-purple-50/50 truncate max-w-full">
-          Pending
-        </span>
-      );
-    }
-    if (courrier.confidentialite) {
-      return (
-        <span className="inline-block px-3 py-1 rounded-full text-xs font-semibold border border-amber-300 text-amber-600 bg-amber-50/50 truncate max-w-full">
-          On-Hold
-        </span>
-      );
-    }
-    return (
-      <span className="inline-block px-3 py-1 rounded-full text-xs font-semibold border border-emerald-300 text-emerald-600 bg-emerald-50/50 truncate max-w-full">
-        Candidate
-      </span>
-    );
-  };
-
   return (
-    /* Correction : Remplacement de overflow-hidden par overflow-y-auto et adaptation de la hauteur */
-    <div className="w-full h-full max-h-screen overflow-y-auto space-y-6 font-sans text-gray-700 bg-gray-50/30 p-4 rounded-2xl">
-      {/* Header */}
-      <div className="flex justify-between items-center border-b pb-4">
-        <div>
-          <h1 className="text-2xl font-bold text-gray-800">Courriers</h1>
-          <p className="text-xs text-gray-400 mt-0.5">
-            Affichage de {courriersFiltres.length} sur {safeCourriers.length} données
-          </p>
+    <div className="w-full min-h-screen space-y-5 font-sans text-slate-800 bg-slate-50 p-4 sm:p-6 overflow-x-clip">
+      <div className="bg-white border border-slate-200 border-l-4 border-l-blue-600 rounded-none p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-2xs">
+        <div className="flex items-start gap-3.5">
+          <div className="w-10 h-10 bg-blue-600 text-white rounded-none flex items-center justify-center shrink-0 mt-0.5">
+            <Inbox className="w-4 h-4" />
+          </div>
+          <div>
+            <span className="text-[10px] font-semibold uppercase tracking-[0.14em] text-blue-700 block">
+              Registre Réception • Secrétariat
+            </span>
+            <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
+              Derniers Courriers Entrants
+            </h1>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Affichage de {courriersTries.length} sur {safeCourriers.length}{' '}
+              courrier(s)
+            </p>
+          </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 self-start sm:self-auto">
           <button
-            onClick={fetchCourriers}
-            className="p-2 text-gray-600 bg-white border border-gray-200 hover:bg-gray-50 rounded-xl transition shadow-sm cursor-pointer"
+            type="button"
+            onClick={() => fetchCourriers()}
+            className="px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-100 border border-slate-200 hover:bg-slate-200/70 rounded-none transition inline-flex items-center gap-1.5 cursor-pointer"
             title="Actualiser la liste"
           >
-            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+            <RefreshCw
+              className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-blue-600' : 'text-slate-600'}`}
+            />
+            <span className="hidden sm:inline">Actualiser</span>
           </button>
 
-          <button 
-            onClick={() => navigate("nouveau")}
-            className="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-xl text-xs font-semibold transition flex items-center gap-1.5 shadow-sm cursor-pointer"
+          <button
+            type="button"
+            onClick={() => navigate('nouveau')}
+            className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-none text-xs font-semibold transition inline-flex items-center gap-1.5 shadow-2xs cursor-pointer"
           >
             <Plus className="w-4 h-4" />
-            Nouveau courrier entrant
+            <span>Nouveau courrier entrant</span>
           </button>
         </div>
       </div>
 
-      {/* Barre de Filtres */}
-      <div className="bg-white p-4 border border-gray-100 rounded-2xl space-y-3 shadow-sm">
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+      {actionFeedback && (
+        <div className="p-3 bg-blue-50 border border-blue-200 border-l-4 border-l-blue-600 rounded-none flex items-center justify-between gap-3 text-blue-900 text-xs">
+          <span className="font-medium">{actionFeedback}</span>
+          <button
+            type="button"
+            onClick={() => setActionFeedback(null)}
+            className="p-1 text-blue-700 hover:bg-blue-100 rounded-none cursor-pointer"
+            aria-label="Fermer le message"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      <div className="bg-white p-4 border border-slate-200 rounded-none space-y-3 shadow-2xs">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <div className="relative">
-            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
-              placeholder="Rechercher..."
+              placeholder="Ref, expéditeur, objet, service..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full pl-9 pr-3 py-2 text-xs border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/20 bg-gray-50/30"
+              className="w-full pl-9 pr-3 py-2 text-xs border border-slate-200 rounded-none focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 bg-slate-50 focus:bg-white transition"
             />
           </div>
 
-          <div className="flex items-center gap-2 border border-gray-200 rounded-xl px-2.5 py-1.5 bg-gray-50/30">
-            <span className="text-[10px] text-gray-400 font-medium shrink-0">Ajouté du :</span>
-            <Calendar className="w-4 h-4 text-gray-400 shrink-0" />
+          <div className="flex items-center gap-1.5 border border-slate-200 rounded-none px-2.5 py-1.5 bg-slate-50 focus-within:bg-white focus-within:border-blue-600 transition">
+            <span className="text-[11px] text-slate-500 font-semibold shrink-0">
+              Du :
+            </span>
+            <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
             <input
               type="date"
               value={dateDebut}
               onChange={(e) => setDateDebut(e.target.value)}
-              className="bg-transparent text-xs text-gray-700 w-full focus:outline-none cursor-pointer"
+              className="bg-transparent text-xs text-slate-700 w-full focus:outline-none cursor-pointer"
             />
           </div>
 
-          <div className="flex items-center gap-2 border border-gray-200 rounded-xl px-2.5 py-1.5 bg-gray-50/30">
-            <span className="text-[10px] text-gray-400 font-medium shrink-0">Au :</span>
-            <Calendar className="w-4 h-4 text-gray-400 shrink-0" />
+          <div className="flex items-center gap-1.5 border border-slate-200 rounded-none px-2.5 py-1.5 bg-slate-50 focus-within:bg-white focus-within:border-blue-600 transition">
+            <span className="text-[11px] text-slate-500 font-semibold shrink-0">
+              Au :
+            </span>
+            <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
             <input
               type="date"
               value={dateFin}
               onChange={(e) => setDateFin(e.target.value)}
-              className="bg-transparent text-xs text-gray-700 w-full focus:outline-none cursor-pointer"
+              className="bg-transparent text-xs text-slate-700 w-full focus:outline-none cursor-pointer"
             />
           </div>
 
           <div className="flex items-center gap-2">
-            <Filter className="w-4 h-4 text-gray-400 shrink-0" />
             <select
               value={filtreStatut}
               onChange={(e) => setFiltreStatut(e.target.value)}
-              className="w-full text-xs border border-gray-200 rounded-xl p-2 focus:outline-none bg-white text-gray-600 cursor-pointer"
+              className="w-full text-xs font-medium border border-slate-200 rounded-none px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 bg-slate-50 focus:bg-white text-slate-700 cursor-pointer transition"
             >
-              <option value="tous">Tous les courriers</option>
-              <option value="urgent">Pending (Réponse requise)</option>
-              <option value="confidentiel">On-Hold (Confidentiel)</option>
+              <option value="tous">Tous les statuts</option>
+              <option value="Enregistré">Enregistré</option>
+              <option value="Transmis">Transmis</option>
+              <option value="En Retard">En Retard</option>
             </select>
           </div>
         </div>
 
-        {(searchTerm || dateDebut || dateFin || filtreStatut !== 'tous') && (
-          <div className="flex justify-end pt-1">
+        {hasActiveFilters && (
+          <div className="flex justify-end pt-1 border-t border-slate-100">
             <button
+              type="button"
               onClick={resetFilters}
-              className="text-xs text-red-500 hover:underline flex items-center gap-1 font-medium cursor-pointer"
+              className="text-xs text-rose-600 hover:underline inline-flex items-center gap-1 font-semibold cursor-pointer"
             >
-              <X className="w-3 h-3" /> Réinitialiser les filtres
+              <X className="w-3.5 h-3.5" />
+              <span>Réinitialiser les filtres</span>
             </button>
           </div>
         )}
       </div>
 
       {error && (
-        <div className="p-4 bg-red-50 border border-red-200 rounded-2xl flex items-center gap-3 text-red-700 text-xs">
-          <AlertCircle className="w-5 h-5 shrink-0" />
-          <p>{error}. Vérifiez la connexion au backend Django.</p>
+        <div className="p-4 bg-rose-50 border border-rose-200 border-l-4 border-l-rose-600 rounded-none flex items-center gap-3 text-rose-800 text-xs">
+          <AlertCircle className="w-5 h-5 shrink-0 text-rose-600" />
+          <p>{error}. Vérifiez la connexion au serveur backend.</p>
         </div>
       )}
 
       {loading ? (
-        <div className="p-12 text-center text-gray-400 bg-white rounded-2xl border border-gray-100 shadow-sm">
-          <RefreshCw className="w-8 h-8 animate-spin mx-auto mb-2 text-indigo-600" />
-          <p className="text-xs">Chargement de la liste des courriers...</p>
+        <div className="p-12 text-center text-slate-500 bg-white rounded-none border border-slate-200 shadow-2xs">
+          <RefreshCw className="w-7 h-7 animate-spin mx-auto mb-2 text-blue-600" />
+          <p className="text-xs font-medium">Chargement de la liste des courriers...</p>
         </div>
       ) : courriersTries.length === 0 ? (
-        <div className="p-12 text-center text-gray-500 bg-white rounded-2xl border border-gray-100 shadow-sm space-y-2">
-          <FileText className="w-10 h-10 mx-auto text-gray-300" />
-          <p className="text-sm font-medium">Aucun courrier ne correspond à votre recherche</p>
-          <p className="text-xs text-gray-400">
-            {searchTerm || dateDebut || dateFin ? "Essayez de modifier la plage de dates." : "Cliquez sur + Nouveau courrier entrant pour en ajouter."}
+        <div className="p-12 text-center text-slate-500 bg-white rounded-none border border-dashed border-slate-300 shadow-2xs space-y-2">
+          <FileText className="w-10 h-10 mx-auto text-slate-300" />
+          <p className="text-sm font-bold text-slate-800">
+            Aucun courrier ne correspond à vos critères
+          </p>
+          <p className="text-xs text-slate-400">
+            {hasActiveFilters
+              ? 'Modifiez la recherche, les dates ou réinitialisez les filtres.'
+              : 'Cliquez sur « Nouveau courrier entrant » pour enregistrer un document.'}
           </p>
         </div>
       ) : (
@@ -341,166 +702,200 @@ function ListeCourriersEntrants() {
             const listeSect = courriersGroupes[periode];
             if (!listeSect || listeSect.length === 0) return null;
 
-            const isAllSectionSelected = listeSect.every((item) => selectedRows.includes(item.id));
+            const isCollapsed = Boolean(collapsedSections[periode]);
 
             return (
               <div key={periode} className="space-y-2">
-                <div className="flex items-center gap-2 text-xs font-semibold text-gray-500 bg-gray-100/70 px-3 py-1.5 rounded-xl w-fit">
-                  <Clock className="w-3.5 h-3.5 text-indigo-600" />
-                  <span>Ajouté : {periode}</span>
-                  <span className="bg-white text-gray-600 text-[10px] px-2 py-0.5 rounded-full font-bold shadow-xs">
+                <div className="flex items-center gap-2 text-xs font-semibold text-slate-700 bg-white px-3.5 py-2 rounded-none border border-slate-200 w-fit shadow-2xs">
+                  <Clock className="w-3.5 h-3.5 text-blue-600" />
+                  <span>{periode}</span>
+                  <span className="bg-blue-50 text-blue-700 border border-blue-200 text-[10px] px-2 py-0.5 rounded-none font-bold">
                     {listeSect.length}
                   </span>
                 </div>
 
-                <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
-                  <table className="w-full text-left border-collapse text-xs table-fixed">
+                <div className="bg-white rounded-none border border-slate-200 shadow-2xs overflow-visible">
+                  <table className="w-full text-left border-collapse text-xs">
                     <thead>
-                      <tr className="bg-gray-50/50 border-b border-gray-100 font-bold text-gray-400 uppercase text-[10px] tracking-wider">
-                        <th className="p-3 w-10 text-center">
-                          <input
-                            type="checkbox"
-                            checked={isAllSectionSelected}
-                            onChange={() => toggleSelectAll(listeSect)}
-                            className="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
-                          />
+                      <tr className="bg-slate-100 border-b border-slate-200 font-bold text-slate-700 uppercase tracking-wider text-[10px]">
+                        <th className="py-2.5 px-3 w-9 text-center">
+                          <button
+                            type="button"
+                            onClick={() => toggleSection(periode)}
+                            className="p-0.5 hover:bg-slate-200 text-slate-700 rounded-none transition-colors cursor-pointer inline-flex items-center justify-center"
+                            title={
+                              isCollapsed
+                                ? 'Afficher la section'
+                                : 'Masquer la section'
+                            }
+                            aria-expanded={!isCollapsed}
+                          >
+                            {isCollapsed ? (
+                              <ChevronRight className="w-3.5 h-3.5" />
+                            ) : (
+                              <ChevronDown className="w-3.5 h-3.5" />
+                            )}
+                          </button>
                         </th>
-                        <th className="p-3 w-28">ID</th>
-                        <th className="p-3 w-28">Date Applied</th>
-                        <th className="p-3 w-1/4">Company</th>
-                        <th className="p-3 w-24">Type</th>
-                        <th className="p-3 w-1/4">Position</th>
-                        <th className="p-3 w-20 text-center">Contact</th>
-                        <th className="p-3 w-28 text-center">Status</th>
-                        <th className="p-3 w-10 text-right"></th>
+                        <th className="py-2.5 px-3">Ref</th>
+                        <th className="py-2.5 px-3">Expéditeur</th>
+                        <th className="py-2.5 px-3">Objet</th>
+                        <th className="py-2.5 px-3">Date Arrivée</th>
+                        <th className="py-2.5 px-3">Statut</th>
+                        <th className="py-2.5 px-3">Service Destinataire</th>
+                        <th className="py-2.5 px-3 text-center w-16">Actions</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-gray-50">
-                      {listeSect.map((c, idx) => {
-                        const isSelected = selectedRows.includes(c.id);
-                        const expediteurNom = c.nom_expediteur || c.expediteur || 'Expéditeur inconnu';
-                        const initial = expediteurNom.charAt(0).toUpperCase();
+                    {!isCollapsed && (
+                      <tbody className="divide-y divide-slate-200 bg-white">
+                        {listeSect.map((c, idx) => {
+                          const rowKey = c.id || `${periode}-${idx}`;
+                          const expediteurNom = c.nom_expediteur || c.expediteur || '-';
+                          const dateArriveeLabel = getDateArriveeAffichage(
+                            c.date_reception || c.date_creation || c.date
+                          );
+                          const serviceDestinataireNom = getServiceDestinataireLabel(c);
+                          const statutInfo = getStatutInfo(c);
+                          const actions = getActionsDisponibles(c);
+                          const isMenuOpen = openMenuId === rowKey;
+                          const nbPj = Array.isArray(c?.pieces_jointes)
+                            ? c.pieces_jointes.length
+                            : 0;
 
-                        return (
-                          <tr 
-                            key={c.id || idx} 
-                            className={`hover:bg-gray-50/80 transition-colors ${isSelected ? 'bg-indigo-50/20' : ''}`}
-                          >
-                            {/* Case à cocher */}
-                            <td className="p-3 text-center">
-                              <input
-                                type="checkbox"
-                                checked={isSelected}
-                                onChange={() => toggleSelectRow(c.id)}
-                                className="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
-                              />
-                            </td>
+                          return (
+                            <tr
+                              key={rowKey}
+                              className="hover:bg-blue-50/40 transition-colors"
+                            >
+                              <td className="py-2.5 px-3 text-center text-slate-300 select-none">
+                                •
+                              </td>
 
-                            {/* ID */}
-                            <td className="p-3 font-bold text-gray-800 truncate" title={`#APL-${(c.numero_ordre || c.id || 0).toString().padStart(4, '0')}`}>
-                              #APL-{(c.numero_ordre || c.id || 0).toString().padStart(4, '0')}
-                            </td>
-
-                            {/* Date Applied (Chiffres uniquement JJ/MM/AAAA) */}
-                            <td className="p-3 text-gray-500 font-medium truncate">
-                              {formatNumDate(c.date_creation)}
-                            </td>
-
-                            {/* Company / Expéditeur */}
-                            <td className="p-3">
-                              <div className="flex items-center gap-2.5 min-w-0">
-                                <div className={`w-7 h-7 rounded-lg flex items-center justify-center text-white font-bold text-xs shrink-0 ${getAvatarBg(expediteurNom)}`}>
-                                  {initial}
-                                </div>
-                                <div className="flex flex-col min-w-0">
-                                  <span className="font-bold text-gray-800 truncate" title={expediteurNom}>
-                                    {expediteurNom}
-                                  </span>
-                                  <span className="text-[10px] text-gray-400 font-normal truncate" title={c.structure_expediteur || 'Structure non renseignée'}>
-                                    {c.structure_expediteur || 'Structure non renseignée'}
-                                  </span>
-                                </div>
-                              </div>
-                            </td>
-
-                            {/* Type / Référence */}
-                            <td className="p-3 font-extrabold text-gray-600 uppercase tracking-wider text-[10px] truncate" title={c.reference || 'FREELANCE'}>
-                              {c.reference || 'FREELANCE'}
-                            </td>
-
-                            {/* Position / Objet (Tronqué avec ...) */}
-                            <td className="p-3 text-gray-700 font-medium truncate" title={c.objet || ''}>
-                              {c.objet || 'Sans objet'}
-                            </td>
-
-                            {/* Contact / Pièces Jointes */}
-                            <td className="p-3 text-center">
-                              <div className="flex items-center justify-center gap-1 text-gray-600">
-                                {c.pieces_jointes && Array.isArray(c.pieces_jointes) && c.pieces_jointes.length > 0 ? (
-                                  c.pieces_jointes.map((pj, pIdx) => (
-                                    <a
-                                      key={pj.id || pIdx}
-                                      href={pj.url_complete || pj.repertoire_pj || '#'}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className="p-1 hover:bg-indigo-50 text-indigo-600 rounded-lg transition-colors"
-                                      title={pj.nom_original || 'Pièce jointe'}
-                                    >
-                                      <Paperclip className="w-3.5 h-3.5" />
-                                    </a>
-                                  ))
-                                ) : (
-                                  <>
-                                    <button className="p-1 hover:bg-gray-100 rounded-lg text-gray-500 transition-colors cursor-pointer" title="Contacter">
-                                      <Phone className="w-3.5 h-3.5" />
-                                    </button>
-                                    <button className="p-1 hover:bg-gray-100 rounded-lg text-gray-500 transition-colors cursor-pointer" title="Message">
-                                      <Mail className="w-3.5 h-3.5" />
-                                    </button>
-                                  </>
-                                )}
-                              </div>
-                            </td>
-
-                            {/* Statut Style Bouton */}
-                            <td className="p-3 text-center">
-                              {renderStatusBadge(c)}
-                            </td>
-
-                            {/* Bouton 3 Points Action */}
-                            <td className="p-3 text-right relative">
-                              <button
-                                onClick={() => setActiveMenuId(activeMenuId === c.id ? null : c.id)}
-                                className="p-1 text-gray-400 hover:text-gray-600 hover:bg-gray-100 rounded-lg transition-colors cursor-pointer"
+                              <td
+                                className="py-2.5 px-3 font-mono font-bold text-blue-700 whitespace-nowrap"
+                                title={c.reference || 'Sans référence'}
                               >
-                                <MoreVertical className="w-4 h-4" />
-                              </button>
+                                {c.reference || '-'}
+                              </td>
 
-                              {/* Dropdown Menu */}
-                              {activeMenuId === c.id && (
-                                <div className="absolute right-2 top-9 w-32 bg-white border border-gray-100 rounded-xl shadow-lg z-20 py-1 text-left">
-                                  <button
-                                    onClick={() => { setSelectedCourrier(c); setActiveMenuId(null); }}
-                                    className="w-full px-3 py-1.5 text-xs text-gray-700 hover:bg-gray-50 flex items-center gap-2 cursor-pointer"
-                                  >
-                                    <Eye className="w-3.5 h-3.5 text-indigo-600" />
-                                    Détails
-                                  </button>
-                                  <button
-                                    onClick={() => handleDelete(c.id)}
-                                    disabled={deletingId === c.id}
-                                    className="w-full px-3 py-1.5 text-xs text-red-600 hover:bg-red-50 flex items-center gap-2 cursor-pointer"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                    Supprimer
-                                  </button>
+                              <td
+                                className="py-2.5 px-3 font-semibold text-slate-900"
+                                title={expediteurNom}
+                              >
+                                {expediteurNom}
+                              </td>
+
+                              <td
+                                className="py-2.5 px-3 text-slate-700 max-w-[220px]"
+                                title={c.objet || 'Sans objet'}
+                              >
+                                <div className="truncate font-medium">
+                                  {c.objet || 'Sans objet'}
                                 </div>
-                              )}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
+                                {nbPj > 0 && (
+                                  <span className="inline-flex items-center gap-1 text-[10px] text-slate-500 font-normal mt-0.5">
+                                    <Paperclip className="w-3 h-3 text-blue-600" />
+                                    {nbPj} pièce{nbPj > 1 ? 's' : ''} jointe
+                                    {nbPj > 1 ? 's' : ''}
+                                  </span>
+                                )}
+                              </td>
+
+                              <td className="py-2.5 px-3 text-slate-600 font-medium whitespace-nowrap">
+                                {dateArriveeLabel}
+                              </td>
+
+                              <td className="py-2.5 px-3 whitespace-nowrap">
+                                <span
+                                  className={`inline-block px-2.5 py-0.5 rounded-none text-[10px] font-bold uppercase tracking-wide border ${statutInfo.badgeClass}`}
+                                >
+                                  {statutInfo.label}
+                                </span>
+                                {statutInfo.label !== 'Enregistré' && (
+                                  isCourrierDejaLu(c) ? (
+                                    <span
+                                      className="flex items-center gap-1 mt-1 text-[10px] font-semibold text-emerald-700"
+                                      title={
+                                        c.date_lecture
+                                          ? `Lu le ${formatDateHeure(c.date_lecture)}`
+                                          : 'Lu par le destinataire'
+                                      }
+                                    >
+                                      <CheckCheck className="w-3 h-3" />
+                                      Lu
+                                      {c.date_lecture
+                                        ? ` le ${formatDateHeure(c.date_lecture)}`
+                                        : ''}
+                                    </span>
+                                  ) : (
+                                    <span className="block mt-1 text-[10px] text-slate-400">
+                                      Non lu
+                                    </span>
+                                  )
+                                )}
+                              </td>
+
+                              <td
+                                className="py-2.5 px-3 text-slate-800 font-medium"
+                                title={serviceDestinataireNom}
+                              >
+                                {serviceDestinataireNom}
+                              </td>
+
+                              <td className="py-2.5 px-3 whitespace-nowrap text-center relative">
+                                <button
+                                  type="button"
+                                  disabled={deletingId === c.id}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setOpenMenuId(isMenuOpen ? null : rowKey);
+                                  }}
+                                  className="p-1.5 text-slate-600 hover:text-blue-700 hover:bg-slate-100 rounded-none inline-flex items-center justify-center transition cursor-pointer disabled:opacity-50"
+                                  title="Options du courrier"
+                                  aria-label="Options du courrier"
+                                  aria-expanded={isMenuOpen}
+                                >
+                                  <MoreVertical className="w-4 h-4" />
+                                </button>
+
+                                {isMenuOpen && (
+                                  <div
+                                    onClick={(e) => e.stopPropagation()}
+                                    className="absolute right-4 top-9 w-44 bg-white border border-slate-200 shadow-lg rounded-none z-30 py-1 text-left"
+                                  >
+                                    {actions.map((act) => {
+                                      const ActIcon = act.Icon;
+
+                                      return (
+                                        <button
+                                          key={act.id}
+                                          type="button"
+                                          disabled={act.disabled}
+                                          aria-disabled={act.disabled}
+                                          title={act.disabledReason || act.label}
+                                          onClick={() => handleActionSelect(act.id, c)}
+                                          className={`w-full px-3 py-2 text-xs flex items-center justify-between gap-2 transition-colors ${act.itemClass}`}
+                                        >
+                                          <span className="flex items-center gap-2">
+                                            <ActIcon className="w-3.5 h-3.5 shrink-0" />
+                                            <span>{act.label}</span>
+                                          </span>
+                                          {act.disabled && (
+                                            <span className="text-[9px] uppercase font-semibold text-slate-400">
+                                              {act.id === 'modifier' ? 'Lu' : 'Fait'}
+                                            </span>
+                                          )}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    )}
                   </table>
                 </div>
               </div>
@@ -509,81 +904,131 @@ function ListeCourriersEntrants() {
         </div>
       )}
 
-      {/* Modal Détails */}
       {selectedCourrier && (
-        <div className="fixed inset-0 bg-black/40 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-2xl w-full p-6 shadow-2xl border border-gray-100 space-y-4 max-h-[90vh] overflow-y-auto">
-            <div className="flex justify-between items-start border-b pb-3">
+        <div
+          onClick={() => setSelectedCourrier(null)}
+          className="fixed inset-0 bg-slate-900/45 z-50 flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-none max-w-2xl w-full shadow-2xl border border-slate-300 overflow-hidden flex flex-col"
+          >
+            <div className="bg-blue-600 text-white px-6 py-4 flex justify-between items-start gap-3">
               <div>
-                <span className="text-xs font-bold text-indigo-600 bg-indigo-50 px-2.5 py-1 rounded-full">
-                  #APL-{(selectedCourrier.numero_ordre || selectedCourrier.id || 0).toString().padStart(4, '0')}
+                <span
+                  className={`inline-block text-[10px] font-bold uppercase px-2 py-0.5 rounded-none border ${
+                    getStatutInfo(selectedCourrier).badgeClass
+                  }`}
+                >
+                  {getStatutInfo(selectedCourrier).label}
                 </span>
-                <h2 className="text-lg font-bold text-gray-800 mt-2">
-                  Référence : {selectedCourrier.reference || 'Aucune'}
+                <h2 className="text-base font-bold text-white mt-2">
+                  Ref : {selectedCourrier.reference || 'Aucune'}
                 </h2>
               </div>
               <button
+                type="button"
                 onClick={() => setSelectedCourrier(null)}
-                className="p-1 text-gray-400 hover:text-gray-600 rounded-lg hover:bg-gray-100 cursor-pointer"
+                className="p-1.5 text-blue-100 hover:text-white hover:bg-blue-700 rounded-none transition cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-4 text-xs">
-              <div>
-                <p className="text-gray-400 font-medium">Date du courrier (document)</p>
-                <p className="font-semibold text-gray-800">{formatNumDate(selectedCourrier.date)}</p>
-              </div>
-              <div>
-                <p className="text-gray-400 font-medium">Date d'ajout système</p>
-                <p className="font-semibold text-indigo-600">
-                  {formatNumDate(selectedCourrier.date_creation)}
-                </p>
-              </div>
-              <div>
-                <p className="text-gray-400 font-medium">Expéditeur / Company</p>
-                <p className="font-semibold text-gray-800">{selectedCourrier.nom_expediteur || selectedCourrier.expediteur || 'Non renseigné'}</p>
-              </div>
-              <div>
-                <p className="text-gray-400 font-medium">Structure</p>
-                <p className="font-semibold text-gray-800">{selectedCourrier.structure_expediteur || 'Non renseignée'}</p>
-              </div>
-              <div className="col-span-2 bg-gray-50 p-3 rounded-xl border border-gray-100">
-                <p className="text-gray-400 font-medium mb-1">Objet / Position</p>
-                <p className="text-gray-800 font-medium leading-relaxed">{selectedCourrier.objet || 'Aucun'}</p>
-              </div>
-            </div>
-
-            <div>
-              <p className="text-xs font-bold text-gray-700 mb-2">Pièces jointes</p>
-              {selectedCourrier.pieces_jointes && Array.isArray(selectedCourrier.pieces_jointes) && selectedCourrier.pieces_jointes.length > 0 ? (
-                <div className="space-y-2">
-                  {selectedCourrier.pieces_jointes.map((pj, idx) => (
-                    <a
-                      key={pj.id || idx}
-                      href={pj.url_complete || pj.repertoire_pj || '#'}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="flex items-center justify-between p-2.5 bg-indigo-50/50 hover:bg-indigo-50 border border-indigo-100 rounded-xl text-xs text-indigo-700 font-semibold transition-colors"
-                    >
-                      <span className="flex items-center gap-2">
-                        <Paperclip className="w-4 h-4" />
-                        {pj.nom_original || 'Document joint'}
-                      </span>
-                      <span className="text-[10px] text-indigo-600 font-normal">Ouvrir / Télécharger ↗</span>
-                    </a>
-                  ))}
+            <div className="p-6 space-y-4 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="p-3 bg-slate-50 border border-slate-200 rounded-none">
+                  <p className="text-slate-400 font-semibold uppercase text-[10px]">
+                    Expéditeur
+                  </p>
+                  <p className="font-semibold text-slate-900 mt-0.5">
+                    {selectedCourrier.nom_expediteur ||
+                      selectedCourrier.expediteur ||
+                      'Non renseigné'}
+                  </p>
                 </div>
-              ) : (
-                <p className="text-xs text-gray-400 italic">Aucune pièce jointe liée.</p>
-              )}
+                <div className="p-3 bg-slate-50 border border-slate-200 rounded-none">
+                  <p className="text-slate-400 font-semibold uppercase text-[10px]">
+                    Date Arrivée
+                  </p>
+                  <p className="font-bold text-blue-700 mt-0.5">
+                    {getDateArriveeAffichage(
+                      selectedCourrier.date_reception ||
+                        selectedCourrier.date_creation ||
+                        selectedCourrier.date
+                    )}
+                  </p>
+                </div>
+                <div className="p-3 bg-slate-50 border border-slate-200 rounded-none">
+                  <p className="text-slate-400 font-semibold uppercase text-[10px]">
+                    Service Destinataire
+                  </p>
+                  <p className="font-semibold text-slate-900 mt-0.5">
+                    {getServiceDestinataireLabel(selectedCourrier)}
+                  </p>
+                </div>
+                <div className="p-3 bg-slate-50 border border-slate-200 rounded-none">
+                  <p className="text-slate-400 font-semibold uppercase text-[10px]">
+                    Objet
+                  </p>
+                  <p className="font-semibold text-slate-900 mt-0.5">
+                    {selectedCourrier.objet || 'Aucun objet renseigné'}
+                  </p>
+                </div>
+              </div>
+
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-2">
+                  Pièces jointes
+                </p>
+                {Array.isArray(selectedCourrier.pieces_jointes) &&
+                selectedCourrier.pieces_jointes.length > 0 ? (
+                  <div className="space-y-2">
+                    {selectedCourrier.pieces_jointes.map((pj, idx) => (
+                      <a
+                        key={pj.id || idx}
+                        href={pj.url_complete || pj.repertoire_pj || '#'}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex items-center justify-between p-2.5 bg-blue-50/70 hover:bg-blue-100/70 border border-blue-200 rounded-none text-xs text-blue-800 font-semibold transition-colors"
+                      >
+                        <span className="flex items-center gap-2 truncate">
+                          <Paperclip className="w-4 h-4 text-blue-600 shrink-0" />
+                          <span className="truncate">
+                            {pj.nom_original || 'Document joint'}
+                          </span>
+                        </span>
+                        <span className="text-[11px] text-blue-700 font-medium shrink-0 ml-2">
+                          Ouvrir / Télécharger
+                        </span>
+                      </a>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-400 italic p-3 bg-slate-50 border border-dashed border-slate-300 rounded-none">
+                    Aucune pièce jointe liée.
+                  </p>
+                )}
+              </div>
             </div>
 
-            <div className="flex justify-end pt-2 border-t">
+            <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex items-center justify-between">
               <button
+                type="button"
+                onClick={() => handleDelete(selectedCourrier.id)}
+                disabled={deletingId === selectedCourrier.id}
+                className="inline-flex items-center gap-1.5 px-4 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-semibold text-xs rounded-none transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>
+                  {deletingId === selectedCourrier.id ? 'Suppression...' : 'Supprimer'}
+                </span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setSelectedCourrier(null)}
-                className="px-4 py-2 bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold text-xs rounded-xl transition-colors cursor-pointer"
+                className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs rounded-none transition-colors cursor-pointer"
               >
                 Fermer
               </button>

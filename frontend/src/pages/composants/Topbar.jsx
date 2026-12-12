@@ -6,20 +6,45 @@ import { useNotifications } from "../context/NotificationContext.jsx";
 import Avatar from "./Avatar.jsx";
 import LogoutConfirmModal from "./LogoutConfirmModal.jsx";
 
-const TopBar = () => {
+const ROLE_ROUTES = {
+  SECRETAIRE: {
+    notifications: "/notifications",
+    profile: "/parametres",
+  },
+  SERVICE: {
+    notifications: "/notifications",
+    profile: "/parametres-service",
+  },
+  DG: {
+    notifications: "/direction-generale/notifications",
+    profile: "/direction-generale/parametres",
+  },
+};
+
+function normalizeRole(role) {
+  const upper = (role || "").toString().trim().toUpperCase();
+  if (upper === "DIRECTION" || upper === "DIRECTEUR") return "DG";
+  return ROLE_ROUTES[upper] ? upper : "SECRETAIRE";
+}
+
+const TopBar = ({ onSearch }) => {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const {
-    notifications,
-    unreadCount,
+    notifications = [],
+    unreadCount = 0,
     markAsRead,
     markAllAsRead,
   } = useNotifications();
+
+  const activeRole = normalizeRole(user?.role);
+  const routes = ROLE_ROUTES[activeRole] || ROLE_ROUTES.SECRETAIRE;
 
   const displayName = user?.nom_complet || user?.username || "Utilisateur";
   const displayRole = user?.role_display || user?.role || "—";
   const photoUrl = user?.photo_url || null;
 
+  const [searchTerm, setSearchTerm] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [logoutModalOpen, setLogoutModalOpen] = useState(false);
@@ -42,6 +67,14 @@ const TopBar = () => {
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, [menuOpen, notifOpen]);
 
+  const handleSearchChange = (e) => {
+    const value = e.target.value;
+    setSearchTerm(value);
+    if (typeof onSearch === "function") {
+      onSearch(value);
+    }
+  };
+
   const handleConfirmLogout = async () => {
     setLoggingOut(true);
     try {
@@ -56,7 +89,11 @@ const TopBar = () => {
   const handleNotifClick = (notif) => {
     if (!notif.is_read) markAsRead(notif.id);
     setNotifOpen(false);
-    if (notif.lien) navigate(notif.lien);
+    if (notif.lien) {
+      navigate(notif.lien);
+    } else {
+      navigate(routes.notifications);
+    }
   };
 
   const recentNotifications = notifications.slice(0, 6);
@@ -64,12 +101,14 @@ const TopBar = () => {
   return (
     <nav className="bg-white px-6 py-1 flex items-center justify-between border-b border-gray-200 w-full font-sans sticky top-0 z-10">
       {/* --- PARTIE GAUCHE : Barre de recherche --- */}
-      <div className="relative w-full  max-w-sm mx-auto">
+      <div className="relative w-full max-w-sm mx-auto">
         <div className="absolute inset-y-0 right-0 flex items-center pr-3 pointer-events-none">
           <Search className="h-4 w-4 text-gray-400" />
         </div>
         <input
           type="text"
+          value={searchTerm}
+          onChange={handleSearchChange}
           placeholder="Search..."
           className="w-full h-8 p-3 pr-10 bg-gray-100 border border-gray-200 rounded-md text-sm focus:ring-2 focus:ring-blue-300 focus:border-blue-400 transition outline-none"
         />
@@ -78,7 +117,11 @@ const TopBar = () => {
       {/* --- PARTIE DROITE : Actions et Profil --- */}
       <div className="flex items-center gap-6">
         <div className="flex items-center gap-4 text-gray-500">
-          <button className="hover:text-gray-800 transition p-1">
+          <button
+            type="button"
+            className="hover:text-gray-800 transition p-1"
+            aria-label="Messagerie"
+          >
             <Mail className="h-5 w-5" />
           </button>
 
@@ -86,7 +129,10 @@ const TopBar = () => {
           <div className="relative" ref={notifRef}>
             <button
               type="button"
-              onClick={() => setNotifOpen((v) => !v)}
+              onClick={() => {
+                setNotifOpen((v) => !v);
+                setMenuOpen(false);
+              }}
               className="relative hover:text-gray-800 transition p-1"
               aria-haspopup="menu"
               aria-expanded={notifOpen}
@@ -108,6 +154,7 @@ const TopBar = () => {
                   <p className="text-sm font-semibold text-gray-800">Notifications</p>
                   {unreadCount > 0 && (
                     <button
+                      type="button"
                       onClick={markAllAsRead}
                       className="text-[11px] font-medium text-blue-600 hover:text-blue-800 flex items-center gap-1"
                     >
@@ -127,15 +174,22 @@ const TopBar = () => {
                     recentNotifications.map((notif) => (
                       <button
                         key={notif.id}
+                        type="button"
                         onClick={() => handleNotifClick(notif)}
                         className={`w-full text-left px-3.5 py-2.5 flex flex-col gap-0.5 border-b border-gray-50 last:border-0 transition-colors ${
                           notif.is_read ? "hover:bg-gray-50" : "bg-blue-50/50 hover:bg-blue-50"
                         }`}
                       >
-                        <span className={`text-xs font-semibold truncate ${notif.is_read ? "text-gray-700" : "text-gray-900"}`}>
+                        <span
+                          className={`text-xs font-semibold truncate ${
+                            notif.is_read ? "text-gray-700" : "text-gray-900"
+                          }`}
+                        >
                           {notif.titre}
                         </span>
-                        <span className="text-[11px] text-gray-500 line-clamp-2">{notif.message}</span>
+                        <span className="text-[11px] text-gray-500 line-clamp-2">
+                          {notif.message}
+                        </span>
                         <span className="text-[10px] text-gray-400">{notif.time_ago}</span>
                       </button>
                     ))
@@ -143,9 +197,10 @@ const TopBar = () => {
                 </div>
 
                 <button
+                  type="button"
                   onClick={() => {
                     setNotifOpen(false);
-                    navigate("/notifications");
+                    navigate(routes.notifications);
                   }}
                   className="w-full text-center text-[11px] font-medium text-blue-600 hover:text-blue-800 py-2 border-t border-gray-100"
                 >
@@ -159,7 +214,10 @@ const TopBar = () => {
         <div className="relative pl-4 border-l border-gray-200" ref={menuRef}>
           <button
             type="button"
-            onClick={() => setMenuOpen((v) => !v)}
+            onClick={() => {
+              setMenuOpen((v) => !v);
+              setNotifOpen(false);
+            }}
             className="flex items-center gap-3 rounded-full py-1 pr-1 pl-1 hover:bg-gray-50 transition outline-none focus-visible:ring-2 focus-visible:ring-blue-300"
             aria-haspopup="menu"
             aria-expanded={menuOpen}
@@ -174,7 +232,9 @@ const TopBar = () => {
             </div>
 
             <ChevronDown
-              className={`h-4 w-4 text-gray-400 transition-transform ${menuOpen ? "rotate-180" : ""}`}
+              className={`h-4 w-4 text-gray-400 transition-transform ${
+                menuOpen ? "rotate-180" : ""
+              }`}
             />
           </button>
 
@@ -192,7 +252,10 @@ const TopBar = () => {
               <button
                 type="button"
                 role="menuitem"
-                onClick={() => setMenuOpen(false)}
+                onClick={() => {
+                  setMenuOpen(false);
+                  navigate(routes.profile);
+                }}
                 className="w-full flex items-center gap-2.5 px-3.5 py-2 text-sm text-gray-700 hover:bg-gray-50 transition"
               >
                 <UserCircle className="h-4 w-4 text-gray-400" />

@@ -1,9 +1,13 @@
-// AdminLayout.jsx
-import Layout from './Layout.jsx';
-import TopBarDG from './TopbarDG.jsx';
-import SidebarDG from './SidebarDG.jsx';
+import Layout from "./Layout.jsx";
+import TopBar from "./Topbar.jsx";
+import Sidebar from "./Sidebar.jsx";
 
 function LayoutDG({ children }) {
-  return <Layout TopBarComponent={TopBarDG} SideBarComponent={SidebarDG}>{children}</Layout>;
+  return (
+    <Layout TopBarComponent={TopBar} SideBarComponent={Sidebar}>
+      {children}
+    </Layout>
+  );
 }
+
 export default LayoutDG;

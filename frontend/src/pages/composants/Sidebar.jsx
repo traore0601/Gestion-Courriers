@@ -4,27 +4,27 @@ import avatarImg from "../assets/heroo.jpeg";
 import { useAuth } from "../context/AuthContext.jsx";
 import { useNotifications } from "../context/NotificationContext.jsx";
 import LogoutConfirmModal from "./LogoutConfirmModal.jsx";
-import { 
-  LayoutDashboard, 
-  Inbox, 
-  FileText, 
-  Send, 
-  Scan, 
-  History, 
-  Settings, 
-  Archive, 
-  Bell, 
+import {
+  LayoutDashboard,
+  Inbox,
+  FileText,
+  Send,
+  Scan,
+  History,
+  Settings,
+  Archive,
+  Bell,
   LogOut,
   HelpCircle,
   Users,
-  ShieldCheck
+  ShieldCheck,
 } from 'lucide-react';
 
-// Dictionnaire centralisé des menus par rôle pour une maintenabilité parfaite
+// Dictionnaire centralisé des menus principaux par rôle
 const NAVIGATION_CONFIG = {
   SECRETAIRE: [
     { label: 'Dashboard', icon: LayoutDashboard, path: '/dashboard-secretaire' },
-    { label: 'Courriers Entrant', icon: Inbox, path: "/courriers-entrant" },
+    { label: 'Courriers Entrant', icon: Inbox, path: '/courriers-entrant' },
     { label: 'Courriers Internes', icon: FileText, path: '/courriers-internes' },
     { label: 'Courriers Départs', icon: Send, path: '/courriers-departs' },
     { label: 'Archives Service', icon: Archive, path: '/editions' },
@@ -35,12 +35,12 @@ const NAVIGATION_CONFIG = {
   SERVICE: [
     { label: 'Dashboard', icon: LayoutDashboard, path: '/dashboard-service' },
     { label: 'Boîte de Réception', icon: Inbox, path: '/boite-reception' },
-    { label: 'Courriers Internes', icon: FileText, path: '/courriers-internes' },
+    { label: 'Planification', icon: FileText, path: '/planification-service' },
     { label: 'Espace Collaborateurs', icon: Users, path: '/espace-collaborateurs' },
     { label: 'Suivi et Apports', icon: FileText, path: '/suivi-apports' },
     { label: 'Projet de Réponse', icon: Send, path: '/projet-reponse' },
     { label: 'Signature & Clôture', icon: ShieldCheck, path: '/signature-cloture' },
-    { label: 'Paramètres', icon: Settings, path: '/parametres-service' },
+    { label: 'Notifications', icon: Bell, path: '/notifications-service' },
   ],
   DG: [
     { label: 'Dashboard', icon: LayoutDashboard, path: '/direction-generale/dashboard' },
@@ -49,14 +49,32 @@ const NAVIGATION_CONFIG = {
     { label: 'Envois', icon: Send, path: '/direction-generale/envoi' },
     { label: 'Archives', icon: Archive, path: '/direction-generale/archives' },
     { label: 'Notifications', icon: Bell, path: '/direction-generale/notifications' },
-    { label: 'Paramètres', icon: Settings, path: '/direction-generale/parametres' },
-  ]
+  ],
 };
 
-const BOTTOM_NAV_ITEMS = [
-  { label: 'Paramètres', icon: Settings, path: '/parametres' },
-  { label: 'Aide & Support', icon: HelpCircle, path: '/aide' },
-];
+// Navigation basse par rôle
+const BOTTOM_NAV_BY_ROLE = {
+  SECRETAIRE: [
+    { label: 'Paramètres', icon: Settings, path: '/parametres' },
+    { label: 'Aide & Support', icon: HelpCircle, path: '/aide' },
+  ],
+  SERVICE: [
+    { label: 'Paramètres', icon: Settings, path: '/parametres-service' },
+    { label: 'Aide & Support', icon: HelpCircle, path: '/aide' },
+  ],
+  DG: [
+    { label: 'Paramètres', icon: Settings, path: '/direction-generale/parametres' },
+    { label: 'Aide & Support', icon: HelpCircle, path: '/direction-generale/aide' },
+  ],
+};
+
+function normalizeRole(role) {
+  const upper = (role || '').toString().trim().toUpperCase();
+  if (upper === 'DIRECTION' || upper === 'DIRECTEUR') {
+    return 'DG';
+  }
+  return NAVIGATION_CONFIG[upper] ? upper : 'SECRETAIRE';
+}
 
 const Sidebar = () => {
   const navigate = useNavigate();
@@ -65,11 +83,9 @@ const Sidebar = () => {
   const [logoutModalOpen, setLogoutModalOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
 
-  // Normalisation du rôle (gestion de l'alias DIRECTION -> DG si besoin)
-  const rawRole = user?.role === 'DIRECTION' ? 'DG' : user?.role;
-  const userRole = NAVIGATION_CONFIG[rawRole] ? rawRole : 'SECRETAIRE';
-
-  const currentNavItems = NAVIGATION_CONFIG[userRole] || NAVIGATION_CONFIG.SECRETAIRE;
+  const userRole = normalizeRole(user?.role);
+  const currentNavItems = NAVIGATION_CONFIG[userRole];
+  const bottomNavItems = BOTTOM_NAV_BY_ROLE[userRole];
 
   const handleConfirmLogout = async () => {
     setLoggingOut(true);
@@ -121,7 +137,7 @@ const Sidebar = () => {
       {/* Navigation Basse & Déconnexion */}
       <div className="pt-2 border-t border-blue-600/60 space-y-0.5 shrink-0">
         <nav aria-label="Navigation secondaire" className="space-y-0.5">
-          {BOTTOM_NAV_ITEMS.map(({ label, icon: Icon, path }) => (
+          {bottomNavItems.map(({ label, icon: Icon, path }) => (
             <NavLink key={path} to={path} className={getLinkClass}>
               <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
               <span className="truncate">{label}</span>
